@@ -1,0 +1,50 @@
+// Tráfego da avenida: carros comuns nos dois sentidos, um tunado de vez em quando, batida simples e reciclagem automática.
+import * as THREE from 'three';
+import { cx, dcx } from './env.js';
+import { LEN, BULB, uOf } from './world.js';
+import { mergeParts } from './world.js';
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x, LANES = [5.1, 9.1], rnd = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.floor(Math.random() * a.length)];
+const COMMON = ['#e9e9e6', '#e4e4df', '#b9bcbe', '#9fa3a6', '#2a2c2f', '#1c1d20', '#6d7073', '#8c1c1a', '#1d3a63', '#5b4a3a', '#274a35', '#c9b48a'], VIVID = ['#f0a800', '#e03a10', '#1f7fe0', '#5fb01c', '#c4128a', '#e6e23a', '#f2f2f2'], RIMS = ['#e2b23c', '#f4f4f2', '#2a2b2e', '#c8ccd0'];
+const N = 26, FAR = 430, WB = new THREE.Matrix4(), M = new THREE.Matrix4(), O = new THREE.Object3D(), Wq = new THREE.Object3D(), C = new THREE.Color();
+
+export class Traffic {
+  constructor(scene, types) {
+    this.types = types; this.list = []; this.root = new THREE.Group(); scene.add(this.root); const vc = o => new THREE.MeshStandardMaterial({ vertexColors: true, ...o }), inst = (g, m, n, cast = true) => { const q = new THREE.InstancedMesh(g, m, n); q.count = 0; q.frustumCulled = false; q.castShadow = cast; q.receiveShadow = true; q.instanceMatrix.setUsage(THREE.DynamicDrawUsage); q.setColorAt(0, C.set('#fff')); this.root.add(q); return q; };
+    const body = new THREE.MeshPhysicalMaterial({ roughness: .36, metalness: .35, clearcoat: 1, clearcoatRoughness: .05 }), glass = new THREE.MeshStandardMaterial({ color: 0x14191c, metalness: .5, roughness: .05 }), trim = vc({ roughness: .55 }), wheel = vc({ roughness: .45, metalness: .25 }), lamp = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.6, 2.3, 2) });
+    this.im = types.map(t => { const bx = (w, h, d) => new THREE.BoxGeometry(w, h, d), sp = mergeParts([[bx(t.w * 1.75, .035, .3), '#ffffff', 0, t.tail[1] + .34, t.tail[0] + .2, -.12], ...[-1, 1].flatMap(g => [[bx(.03, .3, .16), '#222222', g * .55, t.tail[1] + .18, t.tail[0] + .22], [bx(.03, .15, .34), '#ffffff', g * t.w * .875, t.tail[1] + .33, t.tail[0] + .2], [bx(.07, .09, t.axle * 1.35), '#ffffff', g * t.w * .97, .22, 0]]), [bx(t.w * 1.7, .06, .24), '#ffffff', 0, .2, t.len / 2 + .02]]); return { body: inst(t.body, body, N), glass: inst(t.glass, glass, N), trim: inst(t.trim, trim, N), lamp: inst(t.lamps, lamp, N, false), wheel: inst(t.wheel, wheel, N * 4), kit: inst(sp, body, N) }; });
+    // caminho do retorno, um por faixa; sentido +Z contorna a ponta de cima e o contrário a de baixo
+    this.turn = LANES.map(l => { const c = BULB.c, r = 14.5 + (l - 5) * .8, p = [[-l, LEN - 14], [-l - 2, LEN - 5], [-r * .97, c - r * .25]]; for (let k = 0; k <= 6; k++) { const a = Math.PI - Math.PI * k / 6; p.push([Math.cos(a) * r, c + 2 + Math.sin(a) * (r - 2)]); } p.push([r * .97, c - r * .25], [l + 2, LEN - 5], [l, LEN - 14]); const q = new THREE.CatmullRomCurve3(p.map(([u, s]) => new THREE.Vector3(u, 0, s)), false, 'centripetal'); return { q, L: q.getLength() }; });
+    this.on = true; this.near = null;
+  }
+  fill(z) { this.list = []; for (let i = 0; i < N; i++) { const n = {}; this.list.push(n); this.spawn(n, z, true, i); } }
+  spawn(n, z, any, i = 0) {
+    const tuned = Math.random() < .14, dir = any ? (i % 2 ? 1 : -1) : Math.random() < .5 ? 1 : -1, t = Math.floor(Math.random() * this.types.length); let ok = false, s, lane; for (let k = 0; k < 14 && !ok; k++) { lane = Math.floor(Math.random() * 2); s = any ? z + rnd(-FAR, FAR) * .95 : z + (Math.random() < .5 ? -1 : 1) * rnd(FAR * .74, FAR * .95); if (any && Math.abs(s - z) < 32) continue; if (Math.abs(s) > LEN - 40) { s = z - Math.sign(z) * rnd(FAR * .7, FAR * .95); } ok = !this.list.some(o => o !== n && o.dir === dir && o.lane === lane && !o.turn && Math.abs(o.s - s) < 20); }
+    Object.assign(n, { dir, lane, s, u: -dir * LANES[lane], t, tuned, c: pick(tuned ? VIVID : COMMON), rim: pick(tuned ? RIMS : ['#ffffff', '#d5d7d8', '#9a9da0']), vt: tuned ? rnd(27, 34) : rnd(11.5, 18), v: 0, free: 0, turn: 0, yo: 0, spin: Math.random() * 6, ax: 0, pitch: 0, low: tuned ? .07 : 0, sw: 0, wait: ok ? 0 : 1, brake: 0 }); n.v = n.vt; this.put(n);
+  }
+  put(n) { n.x = n.u + cx(n.s); n.z = n.s; n.yaw = Math.atan(dcx(n.s)) + (n.dir > 0 ? 0 : Math.PI) + n.yo; }
+  step(h, d, onHit) {
+    const pu = uOf(d.x, d.z), pf = d.vz; let hit = 0;
+    for (const n of this.list) {
+      if (Math.abs(n.z - d.z) > FAR || n.wait) { this.spawn(n, d.z, false); continue; }
+      if (n.free > 0) { // levou uma batida: escorrega, para e volta para a faixa
+        const sp = Math.hypot(n.vx, n.vz), f = 1 - Math.min(1, h * (1.1 + 5 / Math.max(1.5, sp))); n.vx *= f; n.vz *= f; n.w *= 1 - Math.min(1, h * 1.6); n.x += n.vx * h; n.z += n.vz * h; n.yaw += n.w * h; n.spin += sp * h * 2; const u = uOf(n.x, n.z), side = -n.dir, lim = clamp(u, side > 0 ? 4 : -14, side > 0 ? 14 : -4); if (u !== lim && Math.abs(n.z) < LEN - 14) { n.x += lim - u; n.vx *= -.3; } if (sp < 1.2) n.free -= h;
+        if (n.free <= 0) { n.free = 0; n.v = 0; n.s = clamp(n.z, -LEN + 15, LEN - 15); n.u = uOf(n.x, n.s); n.yo = Math.atan2(Math.sin(n.yaw - Math.atan(dcx(n.s)) - (n.dir > 0 ? 0 : Math.PI)), Math.cos(n.yaw - Math.atan(dcx(n.s)) - (n.dir > 0 ? 0 : Math.PI))); n.turn = 0; } }
+      else if (n.turn) { // contornando a ponta
+        const T = this.turn[n.lane]; let gap = 60; for (const o of this.list) if (o !== n && o.turn && !o.free && o.end === n.end && o.turn > n.turn) gap = Math.min(gap, (o.turn - n.turn) * T.L - 5); if (Math.hypot(d.x - n.x, d.z - n.z) < 9 && (d.x - n.x) * Math.sin(n.yaw) + (d.z - n.z) * Math.cos(n.yaw) > 0) gap = 0; n.v += (clamp(gap * .8, 0, 8.5) - n.v) * Math.min(1, h * 2); n.turn += n.v * h / T.L; n.spin += n.v * h / .315;
+        if (n.turn >= 1) { n.turn = 0; n.dir = -n.dir; n.s = n.end * (LEN - 14); n.u = -n.dir * LANES[n.lane]; n.yo = 0; this.put(n); } else { const p = T.q.getPointAt(n.turn), g = T.q.getTangentAt(n.turn), e = n.end; n.x = p.x * e + cx(p.z * e); n.z = p.z * e; n.s = n.z; n.yaw = Math.atan2(g.x * e, g.z * e); } }
+      else { let gap = 90, va = n.vt; const look = (s, u, v, L) => { const f = (s - n.s) * n.dir; if (f > 0 && Math.abs(u - n.u) < 2.1 && f - L < gap) { gap = f - L; va = v; } }; for (const o of this.list) if (o !== n) look(o.free || o.turn ? o.z : o.s, o.free ? uOf(o.x, o.z) : o.u, o.free ? 0 : o.dir === n.dir ? o.v : -o.v, 5); look(d.z, pu, pf * n.dir, 5.2);
+        const safe = 3 + n.v * 1.15; let want = gap < safe ? Math.max(0, va * clamp(gap / safe, 0, 1)) : gap < safe * 2 ? Math.min(n.vt, va + (gap - safe) * .5) : n.vt; const e = LEN - 14 - n.s * n.dir; if (e < 90) want = Math.min(want, 8.5 + e * .16); const acc = clamp((want - n.v) * 1.6, -9, n.tuned ? 5 : 2.6); n.v = Math.max(0, n.v + acc * h); n.brake = acc < -1.4; n.ax += (acc - n.ax) * Math.min(1, h * 6);
+        n.sw -= h; if (gap < safe * 1.7 && n.sw < 0 && e > 120 && va < n.vt * .85) { const l = 1 - n.lane, U = -n.dir * LANES[l], clear = !this.list.some(o => o !== n && Math.abs((o.free ? uOf(o.x, o.z) : o.u) - U) < 2.4 && Math.abs(o.z - n.z) < 14) && !(Math.abs(pu - U) < 2.6 && Math.abs(d.z - n.z) < 14); if (clear) n.lane = l; n.sw = clear ? 4 : 1; }
+        const tu = -n.dir * LANES[n.lane], du = clamp(tu - n.u, -1, 1) * Math.min(1.7, n.v * .16); n.u += du * h; n.yo += (Math.atan2(du * n.dir, Math.max(n.v, 3)) * 1 - n.yo) * Math.min(1, h * 2.4); n.s += n.v * n.dir * h; n.spin += n.v * h / .315; this.put(n); if (n.s * n.dir > LEN - 14) { n.turn = 1e-4; n.end = n.dir; } }
+      // batida com o jogador: três círculos em cada carro
+      const dx = d.x - n.x, dz = d.z - n.z; if (dx * dx + dz * dz < 36) { const sa = Math.sin(d.yaw), ca = Math.cos(d.yaw), sb = Math.sin(n.yaw), cb = Math.cos(n.yaw), T = this.types[n.t], rb = .86, ra = d.S.half, ea = d.S.len / 2 - ra, eb = T.len / 2 - rb; let best = null; for (const p of [ea, 0, -ea]) for (const q of [eb, 0, -eb]) { const ax = d.x + sa * p, az = d.z + ca * p, bx = n.x + sb * q, bz = n.z + cb * q, ex = ax - bx, ez = az - bz, D = Math.hypot(ex, ez), o = ra + rb - D; if (o > 0 && (!best || o > best.o)) best = { o, nx: ex / (D || 1), nz: ez / (D || 1), px: bx + ex / (D || 1) * rb, pz: bz + ez / (D || 1) * rb }; }
+        if (best) { if (!n.free) { n.vx = Math.sin(n.yaw) * n.v; n.vz = Math.cos(n.yaw) * n.v; n.w = 0; } const { o, nx, nz, px, pz } = best, m1 = d.S.mass, m2 = 1080, sh = m2 / (m1 + m2), ovx = n.vx, ovz = n.vz, i = d.bump(px, pz, nx, nz, o * .5 + .01, onHit, ovx, ovz, sh); n.x -= nx * (o * .5 + .01); n.z -= nz * (o * .5 + .01); if (i > 0) { const j = 1.22 * i * (1 - sh); n.vx -= nx * j; n.vz -= nz * j; const rx = px - n.x, rz = pz - n.z; n.w = clamp(n.w + (rz * -nx + rx * nz) * j * .22, -2.4, 2.4); } n.free = Math.max(n.free, .7); hit = Math.max(hit, i); n.brake = true; } }
+    }
+    return hit;
+  }
+  draw(z, vis = 700) {
+    const cnt = this.im.map(() => 0); for (const n of this.list) { if (n.wait || Math.abs(n.z - z) > vis) continue; const I = this.im[n.t], T = this.types[n.t], i = cnt[n.t]++; O.position.set(n.x, -n.low, n.z); O.rotation.set(clamp(-(n.free ? 0 : n.ax) * .006, -.03, .04), n.yaw, 0, 'YXZ'); O.updateMatrix(); for (const k of ['body', 'glass', 'trim', 'lamp', 'kit']) { if (k === 'kit' && !n.tuned) { WB.makeScale(0, 0, 0); I.kit.setMatrixAt(i, WB); } else I[k].setMatrixAt(i, O.matrix); } C.set(n.c); I.body.setColorAt(i, C); I.kit.setColorAt(i, C); O.rotation.x = 0; O.position.y = 0; O.updateMatrix(); C.set(n.rim);
+      for (let w = 0; w < 4; w++) { const a = w % 2 ? 1 : -1, b = w < 2 ? 1 : -1; Wq.position.set(a * (T.w - .1), .315, b * T.axle); Wq.rotation.set(n.spin % 6.2832, 0, 0); Wq.updateMatrix(); M.multiplyMatrices(O.matrix, Wq.matrix); I.wheel.setMatrixAt(i * 4 + w, M); I.wheel.setColorAt(i * 4 + w, C); } }
+    this.im.forEach((I, t) => { for (const k in I) { const q = I[k]; q.count = cnt[t] * (k === 'wheel' ? 4 : 1); q.instanceMatrix.needsUpdate = true; q.instanceColor.needsUpdate = true; } });
+  }
+}
