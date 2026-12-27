@@ -1,50 +1,66 @@
-// Tráfego da avenida: carros comuns nos dois sentidos, um tunado de vez em quando, batida simples e reciclagem automática.
+// Tráfego: poucos carros por vez, em loop, sorteados da mesma lista da garagem. Se o jogador bater, o carro leva um empurrão e para um instante.
 import * as THREE from 'three';
-import { cx, dcx } from './env.js';
-import { LEN, BULB, uOf } from './world.js';
-import { mergeParts } from './world.js';
-const clamp = (x, a, b) => x < a ? a : x > b ? b : x, LANES = [5.1, 9.1], rnd = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.floor(Math.random() * a.length)];
-const COMMON = ['#e9e9e6', '#e4e4df', '#b9bcbe', '#9fa3a6', '#2a2c2f', '#1c1d20', '#6d7073', '#8c1c1a', '#1d3a63', '#5b4a3a', '#274a35', '#c9b48a'], VIVID = ['#f0a800', '#e03a10', '#1f7fe0', '#5fb01c', '#c4128a', '#e6e23a', '#f2f2f2'], RIMS = ['#e2b23c', '#f4f4f2', '#2a2b2e', '#c8ccd0'];
-const N = 26, FAR = 430, WB = new THREE.Matrix4(), M = new THREE.Matrix4(), O = new THREE.Object3D(), Wq = new THREE.Object3D(), C = new THREE.Color();
+import { cx, dcx, SP, emSP, BR, emBR } from './env.js';
+import { LEN, uOf } from './world.js';
+import { loadScene, tex, SPECS } from './car.js';
+import { daRua, sorteia, CORES, SUPER } from './frota.js';
+
+const QTD = 10, COM_SOM = [0, 5, 7, 9]; // carros ativos ao mesmo tempo (6 a 10 é o ideal) e quais deles levam o pagode tocando
+const FAIXA = [5.1, 9.1], VEL = [15.5, 12], ALCANCE = 300; // distância do canteiro (m), velocidade de cada faixa (m/s) e até onde o loop vai
+const FAIXA_BR = [13.1, 16.7], VEL_BR = [24, 19], EXPRESSA = 9.5; // na Avenida Brasil a faixa da esquerda fica livre para os superesportivos
+export const DESVIO = { s0: 0, s1: 0 }; // trecho em que a faixa da direita está fechada (a blitz preenche)
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+
+// abre trafego.glb e frota.glb uma vez e separa por modelo: { gol: [malhas], honda_e: [malhas], ... }; a versão leve de longe fica em nome + '1'
+export async function loadModels() {
+  const src = await Promise.all([loadScene('trafego'), loadScene('frota').catch(e => { console.warn('frota não carregou:', e.message); return null; })]), M = {}, mats = { glass: new THREE.MeshStandardMaterial({ color: '#0a0e10', roughness: .06, metalness: .4 }), trim: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .5 }) };
+  for (const o of src.flatMap(s => s ? [...s.children] : [])) { const [n, parte] = o.name.split('__'), longe = parte.endsWith('1'), k = parte.replace(/[FR1]$/, ''); if (k === 'tex' && !mats[n]) mats[n] = new THREE.MeshStandardMaterial({ map: await tex(n + '.jpg'), roughness: .5 }); o.material = k === 'tex' ? mats[n] : mats[k] || null; o.userData.roda = /[FR]$/.test(parte); o.castShadow = o.receiveShadow = true; (M[longe ? n + '1' : n] ??= []).push(o); }
+  return M;
+}
+export function makeCar(M, nome, cor = '#ffffff') { const g = new THREE.Group(); g.userData.rodas = []; const tinta = g.userData.tinta = new THREE.MeshPhysicalMaterial({ color: cor, roughness: .36, metalness: .25, clearcoat: 1, clearcoatRoughness: .05 }); for (const m of M[nome]) { const c = m.clone(); c.material ??= tinta; g.add(c); if (m.userData.roda) g.userData.rodas.push(c); } return g; }
 
 export class Traffic {
-  constructor(scene, types) {
-    this.types = types; this.list = []; this.root = new THREE.Group(); scene.add(this.root); const vc = o => new THREE.MeshStandardMaterial({ vertexColors: true, ...o }), inst = (g, m, n, cast = true) => { const q = new THREE.InstancedMesh(g, m, n); q.count = 0; q.frustumCulled = false; q.castShadow = cast; q.receiveShadow = true; q.instanceMatrix.setUsage(THREE.DynamicDrawUsage); q.setColorAt(0, C.set('#fff')); this.root.add(q); return q; };
-    const body = new THREE.MeshPhysicalMaterial({ roughness: .36, metalness: .35, clearcoat: 1, clearcoatRoughness: .05 }), glass = new THREE.MeshStandardMaterial({ color: 0x14191c, metalness: .5, roughness: .05 }), trim = vc({ roughness: .55 }), wheel = vc({ roughness: .45, metalness: .25 }), lamp = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.6, 2.3, 2) });
-    this.im = types.map(t => { const bx = (w, h, d) => new THREE.BoxGeometry(w, h, d), sp = mergeParts([[bx(t.w * 1.75, .035, .3), '#ffffff', 0, t.tail[1] + .34, t.tail[0] + .2, -.12], ...[-1, 1].flatMap(g => [[bx(.03, .3, .16), '#222222', g * .55, t.tail[1] + .18, t.tail[0] + .22], [bx(.03, .15, .34), '#ffffff', g * t.w * .875, t.tail[1] + .33, t.tail[0] + .2], [bx(.07, .09, t.axle * 1.35), '#ffffff', g * t.w * .97, .22, 0]]), [bx(t.w * 1.7, .06, .24), '#ffffff', 0, .2, t.len / 2 + .02]]); return { body: inst(t.body, body, N), glass: inst(t.glass, glass, N), trim: inst(t.trim, trim, N), lamp: inst(t.lamps, lamp, N, false), wheel: inst(t.wheel, wheel, N * 4), kit: inst(sp, body, N) }; });
-    // caminho do retorno, um por faixa; sentido +Z contorna a ponta de cima e o contrário a de baixo
-    this.turn = LANES.map(l => { const c = BULB.c, r = 14.5 + (l - 5) * .8, p = [[-l, LEN - 14], [-l - 2, LEN - 5], [-r * .97, c - r * .25]]; for (let k = 0; k <= 6; k++) { const a = Math.PI - Math.PI * k / 6; p.push([Math.cos(a) * r, c + 2 + Math.sin(a) * (r - 2)]); } p.push([r * .97, c - r * .25], [l + 2, LEN - 5], [l, LEN - 14]); const q = new THREE.CatmullRomCurve3(p.map(([u, s]) => new THREE.Vector3(u, 0, s)), false, 'centripetal'); return { q, L: q.getLength() }; });
-    this.on = true; this.near = null;
+  constructor(scene, M) {
+    this.scene = scene; this.M = M; this.ids = M ? daRua(M) : []; this.vazia = false; // vazia: na corrida, a mão dos pilotos fica livre
+    this.list = this.ids.length ? Array.from({ length: QTD }, (_, i) => ({ dir: i % 2 ? 1 : -1, lane: (i >> 1) % 2, i, giro: 0, som: COM_SOM.includes(i) })) : []; for (const n of this.list) this.veste(n, sorteia(this.ids));
+    this.sup = this.ids.length ? { giro: 0, espera: 4, k: 0, on: false } : null; // superesportivo que passa na Avenida Brasil
   }
-  fill(z) { this.list = []; for (let i = 0; i < N; i++) { const n = {}; this.list.push(n); this.spawn(n, z, true, i); } }
-  spawn(n, z, any, i = 0) {
-    const tuned = Math.random() < .14, dir = any ? (i % 2 ? 1 : -1) : Math.random() < .5 ? 1 : -1, t = Math.floor(Math.random() * this.types.length); let ok = false, s, lane; for (let k = 0; k < 14 && !ok; k++) { lane = Math.floor(Math.random() * 2); s = any ? z + rnd(-FAR, FAR) * .95 : z + (Math.random() < .5 ? -1 : 1) * rnd(FAR * .74, FAR * .95); if (any && Math.abs(s - z) < 32) continue; if (Math.abs(s) > LEN - 40) { s = z - Math.sign(z) * rnd(FAR * .7, FAR * .95); } ok = !this.list.some(o => o !== n && o.dir === dir && o.lane === lane && !o.turn && Math.abs(o.s - s) < 20); }
-    Object.assign(n, { dir, lane, s, u: -dir * LANES[lane], t, tuned, c: pick(tuned ? VIVID : COMMON), rim: pick(tuned ? RIMS : ['#ffffff', '#d5d7d8', '#9a9da0']), vt: tuned ? rnd(27, 34) : rnd(11.5, 18), v: 0, free: 0, turn: 0, yo: 0, spin: Math.random() * 6, ax: 0, pitch: 0, low: tuned ? .07 : 0, sw: 0, wait: ok ? 0 : 1, brake: 0 }); n.v = n.vt; this.put(n);
-  }
-  put(n) { n.x = n.u + cx(n.s); n.z = n.s; n.yaw = Math.atan(dcx(n.s)) + (n.dir > 0 ? 0 : Math.PI) + n.yo; }
+  veste(n, id) { // troca o modelo e a cor de um carro da rua
+    if (n.g) { this.scene.remove(n.g); n.g.userData.tinta.dispose(); } n.id = id; const S = SPECS[id]; n.g = makeCar(this.M, id, S.fixa ? '#ffffff' : CORES[Math.floor(Math.random() * CORES.length)]); n.len = S.len; n.half = S.half; n.r = n.g.userData.rodas[0]?.position.y || .33; n.g.visible = false; this.scene.add(n.g); }
+  faixa(n) { return -n.dir * (emBR(n.s) ? FAIXA_BR : FAIXA)[n.lane]; }
+  vel(n) { return (emBR(n.s) ? VEL_BR : VEL)[n.lane]; }
+  fill(z) { this.list.forEach((n, k) => { n.s = z - ALCANCE + (k + .5) * 2 * ALCANCE / this.list.length; if (Math.abs(n.s - z) < 40) n.s += 45; n.u = this.faixa(n); n.v = this.vel(n); n.px = n.pz = n.vx = n.vz = n.w = n.rot = n.stop = 0; this.put(n); }); if (this.sup) { if (this.sup.g) this.sup.g.visible = false; this.sup.on = false; this.sup.espera = 4; } }
+  put(n) { n.x = n.u + cx(n.s) + n.px; n.z = n.s; n.yaw = Math.atan(dcx(n.s)) + (n.dir > 0 ? 0 : Math.PI) + n.rot; n.on = !(this.vazia && n.dir > 0) && (emBR(n.s) ? Math.abs(n.s - BR) < 1100 : emSP(n.s) ? Math.abs(n.s - SP) < 560 : Math.abs(n.s) < LEN - 22); }
   step(h, d, onHit) {
-    const pu = uOf(d.x, d.z), pf = d.vz; let hit = 0;
+    const pu = uOf(d.x, d.z);
     for (const n of this.list) {
-      if (Math.abs(n.z - d.z) > FAR || n.wait) { this.spawn(n, d.z, false); continue; }
-      if (n.free > 0) { // levou uma batida: escorrega, para e volta para a faixa
-        const sp = Math.hypot(n.vx, n.vz), f = 1 - Math.min(1, h * (1.1 + 5 / Math.max(1.5, sp))); n.vx *= f; n.vz *= f; n.w *= 1 - Math.min(1, h * 1.6); n.x += n.vx * h; n.z += n.vz * h; n.yaw += n.w * h; n.spin += sp * h * 2; const u = uOf(n.x, n.z), side = -n.dir, lim = clamp(u, side > 0 ? 4 : -14, side > 0 ? 14 : -4); if (u !== lim && Math.abs(n.z) < LEN - 14) { n.x += lim - u; n.vx *= -.3; } if (sp < 1.2) n.free -= h;
-        if (n.free <= 0) { n.free = 0; n.v = 0; n.s = clamp(n.z, -LEN + 15, LEN - 15); n.u = uOf(n.x, n.s); n.yo = Math.atan2(Math.sin(n.yaw - Math.atan(dcx(n.s)) - (n.dir > 0 ? 0 : Math.PI)), Math.cos(n.yaw - Math.atan(dcx(n.s)) - (n.dir > 0 ? 0 : Math.PI))); n.turn = 0; } }
-      else if (n.turn) { // contornando a ponta
-        const T = this.turn[n.lane]; let gap = 60; for (const o of this.list) if (o !== n && o.turn && !o.free && o.end === n.end && o.turn > n.turn) gap = Math.min(gap, (o.turn - n.turn) * T.L - 5); if (Math.hypot(d.x - n.x, d.z - n.z) < 9 && (d.x - n.x) * Math.sin(n.yaw) + (d.z - n.z) * Math.cos(n.yaw) > 0) gap = 0; n.v += (clamp(gap * .8, 0, 8.5) - n.v) * Math.min(1, h * 2); n.turn += n.v * h / T.L; n.spin += n.v * h / .315;
-        if (n.turn >= 1) { n.turn = 0; n.dir = -n.dir; n.s = n.end * (LEN - 14); n.u = -n.dir * LANES[n.lane]; n.yo = 0; this.put(n); } else { const p = T.q.getPointAt(n.turn), g = T.q.getTangentAt(n.turn), e = n.end; n.x = p.x * e + cx(p.z * e); n.z = p.z * e; n.s = n.z; n.yaw = Math.atan2(g.x * e, g.z * e); } }
-      else { let gap = 90, va = n.vt; const look = (s, u, v, L) => { const f = (s - n.s) * n.dir; if (f > 0 && Math.abs(u - n.u) < 2.1 && f - L < gap) { gap = f - L; va = v; } }; for (const o of this.list) if (o !== n) look(o.free || o.turn ? o.z : o.s, o.free ? uOf(o.x, o.z) : o.u, o.free ? 0 : o.dir === n.dir ? o.v : -o.v, 5); look(d.z, pu, pf * n.dir, 5.2);
-        const safe = 3 + n.v * 1.15; let want = gap < safe ? Math.max(0, va * clamp(gap / safe, 0, 1)) : gap < safe * 2 ? Math.min(n.vt, va + (gap - safe) * .5) : n.vt; const e = LEN - 14 - n.s * n.dir; if (e < 90) want = Math.min(want, 8.5 + e * .16); const acc = clamp((want - n.v) * 1.6, -9, n.tuned ? 5 : 2.6); n.v = Math.max(0, n.v + acc * h); n.brake = acc < -1.4; n.ax += (acc - n.ax) * Math.min(1, h * 6);
-        n.sw -= h; if (gap < safe * 1.7 && n.sw < 0 && e > 120 && va < n.vt * .85) { const l = 1 - n.lane, U = -n.dir * LANES[l], clear = !this.list.some(o => o !== n && Math.abs((o.free ? uOf(o.x, o.z) : o.u) - U) < 2.4 && Math.abs(o.z - n.z) < 14) && !(Math.abs(pu - U) < 2.6 && Math.abs(d.z - n.z) < 14); if (clear) n.lane = l; n.sw = clear ? 4 : 1; }
-        const tu = -n.dir * LANES[n.lane], du = clamp(tu - n.u, -1, 1) * Math.min(1.7, n.v * .16); n.u += du * h; n.yo += (Math.atan2(du * n.dir, Math.max(n.v, 3)) * 1 - n.yo) * Math.min(1, h * 2.4); n.s += n.v * n.dir * h; n.spin += n.v * h / .315; this.put(n); if (n.s * n.dir > LEN - 14) { n.turn = 1e-4; n.end = n.dir; } }
-      // batida com o jogador: três círculos em cada carro
-      const dx = d.x - n.x, dz = d.z - n.z; if (dx * dx + dz * dz < 36) { const sa = Math.sin(d.yaw), ca = Math.cos(d.yaw), sb = Math.sin(n.yaw), cb = Math.cos(n.yaw), T = this.types[n.t], rb = .86, ra = d.S.half, ea = d.S.len / 2 - ra, eb = T.len / 2 - rb; let best = null; for (const p of [ea, 0, -ea]) for (const q of [eb, 0, -eb]) { const ax = d.x + sa * p, az = d.z + ca * p, bx = n.x + sb * q, bz = n.z + cb * q, ex = ax - bx, ez = az - bz, D = Math.hypot(ex, ez), o = ra + rb - D; if (o > 0 && (!best || o > best.o)) best = { o, nx: ex / (D || 1), nz: ez / (D || 1), px: bx + ex / (D || 1) * rb, pz: bz + ez / (D || 1) * rb }; }
-        if (best) { if (!n.free) { n.vx = Math.sin(n.yaw) * n.v; n.vz = Math.cos(n.yaw) * n.v; n.w = 0; } const { o, nx, nz, px, pz } = best, m1 = d.S.mass, m2 = 1080, sh = m2 / (m1 + m2), ovx = n.vx, ovz = n.vz, i = d.bump(px, pz, nx, nz, o * .5 + .01, onHit, ovx, ovz, sh); n.x -= nx * (o * .5 + .01); n.z -= nz * (o * .5 + .01); if (i > 0) { const j = 1.22 * i * (1 - sh); n.vx -= nx * j; n.vz -= nz * j; const rx = px - n.x, rz = pz - n.z; n.w = clamp(n.w + (rz * -nx + rx * nz) * j * .22, -2.4, 2.4); } n.free = Math.max(n.free, .7); hit = Math.max(hit, i); n.brake = true; } }
+      // loop: quem fica longe para trás reaparece na outra ponta, já como outro carro
+      if (Math.abs(n.s - d.z) > ALCANCE) { n.s = d.z - Math.sign(n.s - d.z) * (ALCANCE - 1); n.stop = n.px = n.rot = n.vx = n.vz = n.w = 0; n.u = this.faixa(n); while (this.list.some(o => o !== n && o.dir === n.dir && Math.abs(o.s - n.s) < 14)) n.s += Math.sign(d.z - n.s) * 15; this.veste(n, sorteia(this.ids)); }
+      // freia só se tiver alguém logo à frente na mesma faixa
+      const livre = (s, u, L) => { const f = (s - n.s) * n.dir; return f < 0 || f > n.len / 2 + L / 2 + 5 || Math.abs(u - n.u) > 2.2; };
+      const anda = n.stop <= 0 && livre(d.z, pu, d.S.len) && this.list.every(o => o === n || o.dir !== n.dir || livre(o.s, o.u, o.len));
+      n.v += clamp((anda ? this.vel(n) : 0) - n.v, -14 * h, 4 * h); n.s += n.v * n.dir * h; n.giro += n.v * h / n.r;
+      const fechado = n.dir > 0 && n.s > DESVIO.s0 - 45 && n.s < DESVIO.s1, alvo = fechado ? -FAIXA[0] : this.faixa(n); n.u += clamp(alvo - n.u, -1.6 * h, 1.6 * h) * Math.min(1, n.v / 5);
+      this.empurra(n, h); this.put(n); if (n.on) this.bate(n, d, onHit);
     }
-    return hit;
+    this.superStep(h, d, pu, onHit);
   }
-  draw(z, vis = 700) {
-    const cnt = this.im.map(() => 0); for (const n of this.list) { if (n.wait || Math.abs(n.z - z) > vis) continue; const I = this.im[n.t], T = this.types[n.t], i = cnt[n.t]++; O.position.set(n.x, -n.low, n.z); O.rotation.set(clamp(-(n.free ? 0 : n.ax) * .006, -.03, .04), n.yaw, 0, 'YXZ'); O.updateMatrix(); for (const k of ['body', 'glass', 'trim', 'lamp', 'kit']) { if (k === 'kit' && !n.tuned) { WB.makeScale(0, 0, 0); I.kit.setMatrixAt(i, WB); } else I[k].setMatrixAt(i, O.matrix); } C.set(n.c); I.body.setColorAt(i, C); I.kit.setColorAt(i, C); O.rotation.x = 0; O.position.y = 0; O.updateMatrix(); C.set(n.rim);
-      for (let w = 0; w < 4; w++) { const a = w % 2 ? 1 : -1, b = w < 2 ? 1 : -1; Wq.position.set(a * (T.w - .1), .315, b * T.axle); Wq.rotation.set(n.spin % 6.2832, 0, 0); Wq.updateMatrix(); M.multiplyMatrices(O.matrix, Wq.matrix); I.wheel.setMatrixAt(i * 4 + w, M); I.wheel.setColorAt(i * 4 + w, C); } }
-    this.im.forEach((I, t) => { for (const k in I) { const q = I[k]; q.count = cnt[t] * (k === 'wheel' ? 4 : 1); q.instanceMatrix.needsUpdate = true; q.instanceColor.needsUpdate = true; } });
+  empurra(n, h) { // empurrão da batida: escorrega, para e volta para a faixa
+    if (n.stop > 0) { n.stop -= h; const f = 1 - Math.min(1, h * 2.6); n.vx *= f; n.vz *= f; n.w *= f; n.px = clamp(n.px + n.vx * h, -3, 3); n.s += n.vz * h; n.rot = clamp(n.rot + n.w * h, -.5, .5); } else { const f = 1 - Math.min(1, h * n.v * .16); n.px *= f; n.rot *= f; } }
+  // batida entre o jogador (d) e outro carro (n): devolve a força, ou 0
+  bate(n, d, onHit) {
+    const dx = d.x - n.x, dz = d.z - n.z; if (dx * dx + dz * dz > 64) return 0; // longe: nem testa
+    const sa = Math.sin(d.yaw), ca = Math.cos(d.yaw), sb = Math.sin(n.yaw), cb = Math.cos(n.yaw), ra = d.S.half, rb = n.half, ea = d.S.len / 2 - ra, eb = n.len / 2 - rb; let m = null;
+    for (const p of [ea, 0, -ea]) for (const q of [eb, eb / 3, -eb / 3, -eb]) { const bx = n.x + sb * q, bz = n.z + cb * q, ex = d.x + sa * p - bx, ez = d.z + ca * p - bz, D = Math.hypot(ex, ez) || 1, o = ra + rb - D; if (o > 0 && (!m || o > m.o)) m = { o, nx: ex / D, nz: ez / D, x: bx + ex / D * rb, z: bz + ez / D * rb }; }
+    if (!m) return 0; const f = d.bump(m.x, m.z, m.nx, m.nz, m.o, onHit, sb * n.v, cb * n.v, .55); if (f > 0) { n.vx = (n.vx || 0) - m.nx * f * .5; n.vz = (n.vz || 0) - m.nz * f * .5; n.w = (n.w || 0) + clamp(((m.z - n.z) * -m.nx + (m.x - n.x) * m.nz) * f * .08, -1.2, 1.2); } n.stop = 2.5; if (!n.drive) n.v = 0; return f;
   }
+  // Avenida Brasil: de tempos em tempos um superesportivo passa voando na faixa da esquerda
+  superStep(h, d, pu, onHit) {
+    const n = this.sup; if (!n) return; if (!emBR(d.z)) { if (n.on) { n.on = false; n.g.visible = false; } return; }
+    if (!n.on) { if ((n.espera -= h) > 0) return; const l = SUPER.filter(id => this.ids.includes(id)); if (!l.length) return; this.veste(n, l[n.k++ % l.length]); n.dir = Math.random() < .65 === Math.cos(d.yaw) > 0 ? 1 : -1; const atras = Math.cos(d.yaw) * n.dir > 0 && d.speed < 50; n.s = d.z - n.dir * (atras ? 260 : 420); n.v = 58 + Math.random() * 10; n.u = -n.dir * EXPRESSA; n.px = n.vx = n.vz = n.w = n.rot = n.stop = 0; n.on = true; }
+    const f = (d.z - n.s) * n.dir, perto = f > 0 && f < 75 && Math.sign(pu) === -n.dir, trava = perto && f < 14 && Math.abs(pu - n.u) < 2; // jogador na frente: troca de faixa; sem espaço, freia
+    const alvo = -n.dir * (perto && Math.abs(Math.abs(pu) - EXPRESSA) < 2.4 ? EXPRESSA + 3.6 : EXPRESSA), top = n.stop > 0 ? 0 : trava ? d.speed : 64; n.v += clamp(top - n.v, -16 * h, 9 * h); n.s += n.v * n.dir * h; n.giro += n.v * h / n.r; const du = clamp(alvo - n.u, -5 * h, 5 * h); n.u += du; this.empurra(n, h); n.rot += (clamp(du / h / Math.max(n.v, 8), -.12, .12) * n.dir - n.rot) * Math.min(1, h * 6) * (n.stop > 0 ? 0 : 1);
+    const ok = Math.abs(n.s - BR) < 1100 && Math.abs(n.s - d.z) < 480; this.put(n); n.on = ok; if (!ok) { n.g.visible = false; n.espera = 9 + Math.random() * 12; return; } this.bate(n, d, onHit);
+  }
+  draw(z, vis = 700) { for (const n of this.sup?.on ? [...this.list, this.sup] : this.list) { n.g.visible = n.on && Math.abs(n.z - z) < vis; if (!n.g.visible) continue; n.g.position.set(n.x, 0, n.z); n.g.rotation.y = n.yaw; for (const r of n.g.userData.rodas) r.rotation.x = n.giro % 6.2832; } }
 }
